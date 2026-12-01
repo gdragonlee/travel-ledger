@@ -5,6 +5,24 @@
 .print-only{display:none}
 @media print{@page{size:A4;margin:14mm}body{background:#fff;color:#111}.w{max-width:none;padding:0}.no-print{display:none!important}.print-only{display:block!important}.c{box-shadow:none;border:0;padding:8px 0;margin:6px 0}table{font-size:11px}td,th{padding:6px 4px}.stats{grid-template-columns:repeat(4,1fr)}.s{border:1px solid #ddd;background:#fff;padding:8px}.s b{font-size:14px}.muted{font-size:10px}}</style></head>
 <body><div class="w"><h1>✈️ 여행 가계부</h1><div class="muted">EUR·KRW 혼합 입력 가능 · 설정 환율로 정산통화 환산 · 개인지출은 정산 제외 · 브라우저 자동 저장</div><p class="no-print"><button id="installBtn" class="b" style="display:none">📲 앱 설치</button></p>
+<details id="household" class="c no-print">
+<summary><strong>월별 생활비 가계부</strong></summary>
+<p class="muted">원화로 기록하며 이 브라우저에 자동 저장됩니다.</p>
+<label>조회 월 <input id="hh-month" type="month"></label>
+<p>월 지출 <strong id="hh-total"></strong></p>
+<form id="hh-form">
+<div class="g">
+<label>사용일 <input name="date" type="date" required></label>
+<label>분류 <select name="category"><option>식비</option><option>카페·간식</option><option>장보기</option><option>교통</option><option>주거·공과금</option><option>교육·육아</option><option>의료·건강</option><option>쇼핑</option><option>기타</option></select></label>
+<label>사용처 <input name="merchant" maxlength="100" required></label>
+<label>금액 (원) <input name="amount" type="number" inputmode="numeric" min="1" max="999999999" step="1" required></label>
+<label>결제수단 <select name="payment"><option>카드</option><option>현금</option><option>계좌이체</option><option>기타</option></select></label>
+</div>
+<p><button class="b">저장</button> <button type="button" id="hh-cancel" hidden>수정 취소</button></p>
+</form>
+<p id="hh-status" role="status"></p>
+<div style="overflow-x:auto"><table><thead><tr><th>날짜</th><th>분류</th><th>사용처</th><th>결제수단</th><th>금액</th><th>관리</th></tr></thead><tbody id="hh-rows"></tbody></table></div>
+</details>
 <div class="print-only"><h2 id="printTitle">여행 가계부 정산서</h2><p id="printMeta"></p></div><div class="c no-print"><h3>여행 설정</h3><div class="g"><input id="dest" placeholder="여행지/여행명"><input id="sd" type="date"><input id="ed" type="date"><select id="cur"><option>KRW</option><option>EUR</option><option>USD</option><option>JPY</option></select>
 <input id="eurRate" type="number" min="0" step="0.01" placeholder="1 EUR = 원화 (예: 1650)"></div><p><input id="pn" placeholder="여행자 이름" style="max-width:240px"> <button onclick="addP()">여행자 추가</button> <button class="b" onclick="save()">설정 저장</button></p><div id="people"></div></div>
 <div class="c no-print"><h3>지출 입력</h3><div class="g"><input id="dt" type="date"><select id="payer"></select><input id="item" placeholder="무엇을 결제했나요?"><select id="method"><option>신용카드</option><option>현금</option><option>체크카드</option><option>Apple/Google Pay</option><option>기타</option></select><input id="amt" type="number" min="0" step=".01" placeholder="금액"><select id="expCur"><option value="EUR">EUR €</option><option value="KRW">KRW ₩</option></select><select id="kind"><option value="shared">공동경비</option><option value="personal">개인지출 (정산 제외)</option></select><input id="memo" placeholder="장소/메모"><button class="b" onclick="addE()">지출 추가</button></div></div>
@@ -34,4 +52,106 @@ let deferredPrompt=null;
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferredPrompt=e;document.getElementById('installBtn').style.display='inline-block'});
 document.getElementById('installBtn').addEventListener('click',async()=>{if(!deferredPrompt)return;deferredPrompt.prompt();await deferredPrompt.userChoice;deferredPrompt=null;document.getElementById('installBtn').style.display='none'});
 if('serviceWorker' in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js'));
-</script></body></html>
+</script>
+<script>(() => {
+  const key = 'card-ledger-household-v1';
+  const form = document.getElementById('hh-form');
+  const month = document.getElementById('hh-month');
+  const rows = document.getElementById('hh-rows');
+  const status = document.getElementById('hh-status');
+  const cancel = document.getElementById('hh-cancel');
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul' }).format(new Date());
+  const money = new Intl.NumberFormat('ko-KR', { style: 'currency', currency: 'KRW' });
+  const fields = ['date', 'category', 'merchant', 'amount', 'payment'];
+  let editing = null;
+  const read = () => JSON.parse(localStorage.getItem(key) || '[]');
+  function save(entries) {
+    localStorage.setItem(key, JSON.stringify(entries));
+  }
+  function clearForm() {
+    form.reset();
+    form.elements.date.value = month.value === today.slice(0, 7) ? today : month.value + '-01';
+    editing = null;
+    cancel.hidden = true;
+  }
+  function render() {
+    const entries = read().filter(entry => entry.date.startsWith(month.value))
+      .sort((a, b) => b.date.localeCompare(a.date));
+    document.getElementById('hh-total').textContent = money.format(entries.reduce((total, entry) => total + entry.amount, 0));
+    rows.replaceChildren();
+    for (const entry of entries) {
+      const row = rows.insertRow();
+      for (const value of [entry.date, entry.category, entry.merchant, entry.payment, money.format(entry.amount)]) {
+        row.insertCell().textContent = value;
+      }
+      const actions = row.insertCell();
+      for (const label of ['수정', '삭제']) {
+        const button = document.createElement('button');
+        button.textContent = label;
+        button.onclick = () => {
+          if (label === '수정') {
+            editing = entry.id;
+            for (const field of fields) form.elements[field].value = entry[field];
+            cancel.hidden = false;
+            form.elements.merchant.focus();
+          } else if (confirm('이 생활비 내역을 삭제할까요?')) {
+            try {
+              save(read().filter(item => item.id !== entry.id));
+              if (editing === entry.id) clearForm();
+              render();
+              status.textContent = '삭제했습니다.';
+            } catch {
+              status.textContent = '삭제하지 못했습니다. 브라우저 저장 공간을 확인해 주세요.';
+            }
+          }
+        };
+        actions.append(button);
+      }
+    }
+  }
+  form.onsubmit = event => {
+    event.preventDefault();
+    const entry = Object.fromEntries(new FormData(form));
+    entry.merchant = entry.merchant.trim();
+    if (!entry.merchant) {
+      status.textContent = '사용처를 입력해 주세요.';
+      form.elements.merchant.focus();
+      return;
+    }
+    entry.amount = Number(entry.amount);
+    entry.id = editing || crypto.randomUUID();
+    try {
+      const entries = read();
+      const index = entries.findIndex(item => item.id === entry.id);
+      if (editing && index < 0) {
+        clearForm();
+        render();
+        status.textContent = '이 내역이 다른 탭에서 삭제됐습니다.';
+        return;
+      }
+      if (index < 0) entries.push(entry);
+      else entries[index] = entry;
+      save(entries);
+      month.value = entry.date.slice(0, 7);
+      clearForm();
+      render();
+      status.textContent = '저장했습니다.';
+    } catch {
+      status.textContent = '저장하지 못했습니다. 브라우저 저장 공간을 확인해 주세요.';
+    }
+  };
+  month.onchange = () => {
+    if (!month.value) month.value = today.slice(0, 7);
+    clearForm();
+    render();
+    status.textContent = '';
+  };
+  cancel.onclick = clearForm;
+  window.addEventListener('storage', event => {
+    if (event.key === key || event.key === null) render();
+  });
+  month.value = today.slice(0, 7);
+  clearForm();
+  render();
+  if (location.hash === '#household') document.getElementById('household').open = true;
+})();</script></body></html>
